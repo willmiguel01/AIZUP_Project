@@ -14,56 +14,111 @@
 
 AAIZUP_ProjectCharacter::AAIZUP_ProjectCharacter()
 {
-	// Set size for collision capsule
+	// Tamanho da cápsula de colisão (raio, meia-altura). É ela que bate nas coisas,
+	// não o boneco visual.
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
-		
-	// Don't rotate when the controller rotates. Let that just affect the camera.
+
+	// O personagem NÃO gira junto com o controle/mouse.
+	// Quem decide para onde ele olha é o movimento (veja bOrientRotationToMovement abaixo).
 	bUseControllerRotationPitch = false;
 	bUseControllerRotationYaw = false;
 	bUseControllerRotationRoll = false;
 
-	// Configure character movement
+	// --- Movimento ---
+	// GetCharacterMovement() devolve o componente que cuida de andar, pular, cair...
+	// bOrientRotationToMovement = o robô vira o "rosto" para a direção em que está andando.
 	GetCharacterMovement()->bOrientRotationToMovement = true;
-	GetCharacterMovement()->RotationRate = FRotator(0.0f, 500.0f, 0.0f);
+	GetCharacterMovement()->RotationRate = FRotator(0.0f, 720.0f, 0.0f); // quão rápido ele vira (graus por segundo)
 
-	// Note: For faster iteration times these variables, and many more, can be tweaked in the Character Blueprint
-	// instead of recompiling to adjust them
-	GetCharacterMovement()->JumpZVelocity = 500.f;
-	GetCharacterMovement()->AirControl = 0.35f;
-	GetCharacterMovement()->MaxWalkSpeed = 500.f;
-	GetCharacterMovement()->MinAnalogWalkSpeed = 20.f;
-	GetCharacterMovement()->BrakingDecelerationWalking = 2000.f;
+	// Dica: esses valores também podem ser mudados no Blueprint, sem recompilar.
+	GetCharacterMovement()->JumpZVelocity = 500.f;              // força do pulo
+	GetCharacterMovement()->AirControl = 0.35f;                 // quanto dá para controlar no ar (0 a 1)
+	GetCharacterMovement()->MaxWalkSpeed = 500.f;               // velocidade máxima andando (cm/s)
+	GetCharacterMovement()->MinAnalogWalkSpeed = 20.f;          // velocidade mínima com analógico
+	GetCharacterMovement()->BrakingDecelerationWalking = 2000.f; // quão rápido ele freia ao soltar a tecla
 	GetCharacterMovement()->BrakingDecelerationFalling = 1500.0f;
 
-	// Create a camera boom (pulls in towards the player if there is a collision)
+	// --- Câmera top-down ---
+	// CreateDefaultSubobject cria um "componente" (uma peça) dentro do personagem.
 	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
-	CameraBoom->SetupAttachment(RootComponent);
-	CameraBoom->TargetArmLength = 400.0f;
-	CameraBoom->bUsePawnControlRotation = true;
+	CameraBoom->SetupAttachment(RootComponent); // prende o braço no personagem: ele vai junto quando o robô anda
 
-	// Create a follow camera
+	// Criamos a câmera e prendemos na ponta do braço.
 	FollowCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
 	FollowCamera->bUsePawnControlRotation = false;
 
-	// Note: The skeletal mesh and anim blueprint references on the Mesh component (inherited from Character) 
-	// are set in the derived blueprint asset named ThirdPersonCharacter (to avoid direct content references in C++)
+	// Aplica ângulo, distância etc. (a mesma função roda de novo no BeginPlay)
+	ApplyTopDownCameraSettings();
+
+	// Observação: a malha (o boneco) e a animação são definidas no Blueprint
+	// BP_ThirdPersonCharacter, e não aqui no C++.
+}
+
+void AAIZUP_ProjectCharacter::BeginPlay()
+{
+	// "Super::" chama a versão da classe-mãe (ACharacter). Quase sempre
+	// precisamos fazer isso primeiro, senão a parte do Unreal não roda.
+	Super::BeginPlay();
+
+	// Por que aplicar de novo aqui? O Blueprint do template salvou os valores
+	// da câmera antiga (atrás do personagem). Reaplicando no início do jogo,
+	// garantimos que vale o que está na seção "Camera|TopDown".
+	ApplyTopDownCameraSettings();
+}
+
+void AAIZUP_ProjectCharacter::ApplyTopDownCameraSettings()
+{
+	// Proteção: se por algum motivo os componentes não existem, não faz nada.
+	if (CameraBoom == nullptr || FollowCamera == nullptr)
+	{
+		return;
+	}
+
+	// Distância entre a câmera e o personagem.
+	CameraBoom->TargetArmLength = TopDownArmLength;
+
+	// Na câmera do template, o braço girava junto com o mouse (bUsePawnControlRotation).
+	// Na top-down queremos um ângulo FIXO, então desligamos isso...
+	CameraBoom->bUsePawnControlRotation = false;
+	CameraBoom->bInheritPitch = false;
+	CameraBoom->bInheritYaw = false;
+	CameraBoom->bInheritRoll = false;
+
+	// ...e dizemos que a rotação do braço é "absoluta" (em relação ao mundo).
+	// Assim, quando o robô vira, a câmera NÃO vira junto.
+	CameraBoom->SetUsingAbsoluteRotation(true);
+	// Com rotação absoluta, a rotação "relativa" passa a valer como rotação no mundo.
+	CameraBoom->SetRelativeRotation(FRotator(TopDownPitch, TopDownYaw, 0.0f)); // FRotator(Pitch, Yaw, Roll)
+
+	// O Spring Arm normalmente encolhe quando algo fica entre a câmera e o personagem.
+	// Vista de cima isso faria a câmera "pular" quando passar por baixo de algo, então desligamos.
+	CameraBoom->bDoCollisionTest = false;
+
+	// Atraso suave da câmera ao seguir o personagem.
+	CameraBoom->bEnableCameraLag = bSmoothCameraFollow;
+	CameraBoom->CameraLagSpeed = CameraFollowSpeed;
+
+	// Campo de visão.
+	FollowCamera->SetFieldOfView(TopDownFieldOfView);
 }
 
 void AAIZUP_ProjectCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
-	// Set up action bindings
+	// Cast<> tenta "converter" o componente de input para o tipo Enhanced Input.
+	// Se der certo, o if entra; se não, cai no else e mostra um erro no log.
 	if (UEnhancedInputComponent* EnhancedInputComponent = Cast<UEnhancedInputComponent>(PlayerInputComponent)) {
-		
-		// Jumping
+
+		// Pular: Started = apertou o botão, Completed = soltou.
 		EnhancedInputComponent->BindAction(JumpAction, ETriggerEvent::Started, this, &ACharacter::Jump);
 		EnhancedInputComponent->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
 
-		// Moving
+		// Andar: Triggered = roda a cada frame enquanto a tecla estiver apertada.
 		EnhancedInputComponent->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AAIZUP_ProjectCharacter::Move);
-		EnhancedInputComponent->BindAction(MouseLookAction, ETriggerEvent::Triggered, this, &AAIZUP_ProjectCharacter::Look);
 
-		// Looking
+		// Olhar (mouse / analógico direito). Continua ligado, mas DoLook ignora
+		// na câmera top-down. Deixamos aqui para usar no futuro (ex.: mirar).
+		EnhancedInputComponent->BindAction(MouseLookAction, ETriggerEvent::Triggered, this, &AAIZUP_ProjectCharacter::Look);
 		EnhancedInputComponent->BindAction(LookAction, ETriggerEvent::Triggered, this, &AAIZUP_ProjectCharacter::Look);
 	}
 	else
@@ -74,60 +129,52 @@ void AAIZUP_ProjectCharacter::SetupPlayerInputComponent(UInputComponent* PlayerI
 
 void AAIZUP_ProjectCharacter::Move(const FInputActionValue& Value)
 {
-	// input is a Vector2D
+	// O input de andar é um vetor 2D: X = esquerda(-1)/direita(+1), Y = trás(-1)/frente(+1).
+	// Ex.: apertar W dá (0, 1); apertar W + D dá (1, 1).
 	FVector2D MovementVector = Value.Get<FVector2D>();
 
-	// route the input
 	DoMove(MovementVector.X, MovementVector.Y);
 }
 
 void AAIZUP_ProjectCharacter::Look(const FInputActionValue& Value)
 {
-	// input is a Vector2D
 	FVector2D LookAxisVector = Value.Get<FVector2D>();
 
-	// route the input
 	DoLook(LookAxisVector.X, LookAxisVector.Y);
 }
 
 void AAIZUP_ProjectCharacter::DoMove(float Right, float Forward)
 {
-	if (GetController() != nullptr)
-	{
-		// find out which way is forward
-		const FRotator Rotation = GetController()->GetControlRotation();
-		const FRotator YawRotation(0, Rotation.Yaw, 0);
+	// Movimento RELATIVO À CÂMERA:
+	// Pegamos só o giro horizontal (Yaw) da câmera e ignoramos a inclinação (Pitch).
+	// Se usássemos o Pitch, "frente" apontaria para dentro do chão!
+	const float CameraYaw = (CameraBoom != nullptr) ? CameraBoom->GetComponentRotation().Yaw : TopDownYaw;
+	const FRotator YawRotation(0.0f, CameraYaw, 0.0f);
 
-		// get forward vector
-		const FVector ForwardDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
+	// A partir desse giro calculamos duas setas (vetores de tamanho 1) no chão:
+	//  - ForwardDirection: "para cima da tela"
+	//  - RightDirection:   "para a direita da tela"
+	const FVector ForwardDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
+	const FVector RightDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
 
-		// get right vector 
-		const FVector RightDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
-
-		// add movement 
-		AddMovementInput(ForwardDirection, Forward);
-		AddMovementInput(RightDirection, Right);
-	}
+	// AddMovementInput diz ao CharacterMovement: "ande nesta direção com esta força".
+	// Ele cuida de aceleração, velocidade máxima, colisão com paredes, etc.
+	AddMovementInput(ForwardDirection, Forward);
+	AddMovementInput(RightDirection, Right);
 }
 
 void AAIZUP_ProjectCharacter::DoLook(float Yaw, float Pitch)
 {
-	if (GetController() != nullptr)
-	{
-		// add yaw and pitch input to controller
-		AddControllerYawInput(Yaw);
-		AddControllerPitchInput(Pitch);
-	}
+	// Câmera top-down tem ângulo fixo: de propósito, o mouse não gira nada.
+	// (Mais tarde podemos usar o mouse para mirar ou girar o robô.)
 }
 
 void AAIZUP_ProjectCharacter::DoJumpStart()
 {
-	// signal the character to jump
 	Jump();
 }
 
 void AAIZUP_ProjectCharacter::DoJumpEnd()
 {
-	// signal the character to stop jumping
 	StopJumping();
 }
