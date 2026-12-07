@@ -46,6 +46,16 @@ void ACannonBallSpawner::BeginPlay()
 		}
 	}
 
+	// Mensagem no Output Log para conferir se o spawner achou a arena.
+	if (TargetArena != nullptr)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Spawner: bolas vão nascer em cima da arena %s"), *TargetArena->GetName());
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Spawner: nenhuma Arena encontrada, bolas nascem ao redor do spawner"));
+	}
+
 	// Um laço "for": repete o bloco BallsToSpawn vezes (é o nó "For Loop" do Blueprint).
 	for (int32 Index = 0; Index < BallsToSpawn; ++Index)
 	{
