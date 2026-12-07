@@ -3,6 +3,7 @@
 #include "Arena.h"
 #include "CannonBall.h"
 #include "Components/BoxComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
@@ -10,6 +11,7 @@
 #include "EngineUtils.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
 
 // O cubo básico do Unreal ("/Engine/BasicShapes/Cube") mede 100 x 100 x 100 cm
@@ -96,6 +98,36 @@ AArena::AArena()
 	// Uma cor diferente para a caixa no editor (ela fica invisível no jogo).
 	ArenaZone->ShapeColor = FColor::Cyan;
 
+	// --- Lava ---
+	// O plano básico do Unreal (/Engine/BasicShapes/Plane) também mede 100 x 100 cm.
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> PlaneMesh(TEXT("/Engine/BasicShapes/Plane.Plane"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> LavaBaseMaterial(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+
+	// Presa no ROOT, não no PlatformRoot: assim a lava fica parada enquanto a arena desce.
+	Lava = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Lava"));
+	Lava->SetupAttachment(Root);
+	Lava->SetMobility(EComponentMobility::Movable);
+	if (PlaneMesh.Succeeded())
+	{
+		Lava->SetStaticMesh(PlaneMesh.Object);
+	}
+	if (LavaBaseMaterial.Succeeded())
+	{
+		Lava->SetMaterial(0, LavaBaseMaterial.Object);
+	}
+	// Sem colisão: bola que cai da arena atravessa a lava e some (a detecção já cuida disso).
+	Lava->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	// A lava não faz sombra (ela é o "fundo", não precisa).
+	Lava->SetCastShadow(false);
+
+	// Luz pontual (é o "Point Light" do painel Place Actors, só que dentro da arena).
+	LavaLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("LavaLight"));
+	LavaLight->SetupAttachment(Root);
+	LavaLight->SetMobility(EComponentMobility::Movable);
+	LavaLight->SetCastShadows(false);
+	// Unidade da intensidade: Candelas (a mesma opção "Intensity Units" do Details da luz).
+	LavaLight->SetIntensityUnits(ELightUnits::Candelas);
+
 	// Já monta tudo com os valores padrão.
 	BuildArena();
 }
@@ -138,6 +170,63 @@ void AArena::BuildArena()
 	//    Box Extent é a METADE do tamanho (do centro até a face).
 	ArenaZone->SetBoxExtent(FVector(HalfX, HalfY, ZoneHeight * 0.5f));
 	ArenaZone->SetRelativeLocation(FVector(0.0f, 0.0f, ZoneHeight * 0.5f));
+
+	// 4) LAVA lá embaixo.
+	BuildLava();
+}
+
+void AArena::BuildLava()
+{
+	if (Lava == nullptr || LavaLight == nullptr)
+	{
+		return;
+	}
+
+	// "Set Visibility" nos dois (desligar no Details esconde a lava e apaga a luz).
+	Lava->SetVisibility(bShowLava);
+	LavaLight->SetVisibility(bShowLava);
+
+	// ALTURA: o fundo do chão no game over fica em -(MaxSinkDepth + FloorThickness).
+	// A lava fica ali (mais LavaExtraDepth para baixo). Então, quando a arena chega
+	// na profundidade máxima, o chão encosta na lava: GAME OVER.
+	const float LavaZ = -(MaxSinkDepth + FloorThickness + LavaExtraDepth);
+
+	// TAMANHO: maior que a arena, para aparecer em volta dela pela câmera.
+	const FVector2D LavaSize = ArenaSize * LavaSizeMultiplier;
+	Lava->SetRelativeLocation(FVector(0.0f, 0.0f, LavaZ));
+	Lava->SetRelativeScale3D(FVector(LavaSize.X / BasicCubeSize, LavaSize.Y / BasicCubeSize, 1.0f));
+
+	// COR: criamos um "Dynamic Material Instance" uma vez só e mudamos o parâmetro "Color".
+	// Em Blueprint: "Create Dynamic Material Instance" + "Set Vector Parameter Value".
+	// (IsTemplate: não criamos no "molde" da classe, só na arena de verdade que está no mapa.)
+	if (LavaMaterial == nullptr && !IsTemplate())
+	{
+		LavaMaterial = Lava->CreateDynamicMaterialInstance(0);
+	}
+	if (LavaMaterial != nullptr)
+	{
+		LavaMaterial->SetVectorParameterValue(TEXT("Color"), LavaColor);
+	}
+
+	// LUZ: um pouco acima da lava, com alcance grande para iluminar a arena por baixo e pelos lados.
+	LavaLight->SetRelativeLocation(FVector(0.0f, 0.0f, LavaZ + 150.0f));
+	LavaLight->SetLightColor(LavaLightColor);
+	LavaLight->SetIntensity(LavaLightIntensity);
+	LavaLight->SetAttenuationRadius(FMath::Max(ArenaSize.X, ArenaSize.Y) + MaxSinkDepth);
+}
+
+void AArena::UpdateLavaPulse()
+{
+	if (!bShowLava || LavaLight == nullptr)
+	{
+		return;
+	}
+
+	// Seno do tempo: vai de -1 a 1 e volta, suave, para sempre.
+	// Em Blueprint: "Get Game Time in Seconds" -> multiplicar -> "Sin" -> multiplicar -> somar 1.
+	const float Time = GetWorld()->GetTimeSeconds();
+	const float Wave = FMath::Sin(Time * LavaPulseSpeed * 2.0f * PI);
+	LavaLight->SetIntensity(LavaLightIntensity * (1.0f + LavaPulseAmount * Wave));
 }
 
 void AArena::BuildSide(int32 FirstWallIndex, float SideLength, const FVector& SideCenter, bool bAlongX)

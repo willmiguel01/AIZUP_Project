@@ -10,6 +10,8 @@
 class AArena;
 class ACannonBall;
 class UBoxComponent;
+class UMaterialInstanceDynamic;
+class UPointLightComponent;
 class USceneComponent;
 class UStaticMeshComponent;
 
@@ -51,6 +53,8 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnArenaSunk, AArena*, Arena);
  *         ├─ Floor       (o chão)
  *         ├─ Wall_0..7   (os 8 pedaços de borda)
  *         └─ ArenaZone   (caixa que MOSTRA no editor a área onde a bola conta como "dentro")
+ *     ├─ Lava        (plano laranja lá embaixo: NÃO afunda, é o "fundo" que a arena vai encostar)
+ *     └─ LavaLight   (luz laranja que pulsa em cima da lava)
  *
  *  Equivalente em Blueprint: um Blueprint Actor com vários Static Mesh (Cube) e um Box Collision,
  *  posicionados pelo Construction Script.
@@ -83,6 +87,21 @@ class AArena : public AActor
 	 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
 	UBoxComponent* ArenaZone;
+
+	/**
+	 *  A lava: um plano grande lá embaixo, preso no Root (então ele NÃO desce junto).
+	 *  Conforme a arena afunda, o chão vai chegando perto dela: é assim que você percebe a descida.
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
+	UStaticMeshComponent* Lava;
+
+	/** Luz laranja logo acima da lava, que "respira" (pulsa) para parecer quente */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
+	UPointLightComponent* LavaLight;
+
+	/** Material da lava criado por código, para podermos trocar a cor (nó "Create Dynamic Material Instance") */
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* LavaMaterial;
 
 protected:
 
@@ -204,6 +223,45 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Sinking")
 	bool bShowSinkDebug = true;
 
+	// ---------------------------------------------------------------------
+	//  LAVA (seção "Arena|Lava"). Aparece direto no editor, sem dar Play.
+	// ---------------------------------------------------------------------
+
+	/** Liga/desliga a lava e a luz dela */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Lava")
+	bool bShowLava = true;
+
+	/** Tamanho da lava comparado com a arena. 3 = três vezes maior (aparece em volta dela na câmera) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Lava", meta = (ClampMin = "1.0", EditCondition = "bShowLava"))
+	float LavaSizeMultiplier = 3.0f;
+
+	/**
+	 *  Distância extra (cm) entre o fundo do chão no game over e a lava.
+	 *  0 = no game over o chão encosta exatamente na lava.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Lava", meta = (EditCondition = "bShowLava"))
+	float LavaExtraDepth = 0.0f;
+
+	/** Cor da lava */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Lava", meta = (EditCondition = "bShowLava"))
+	FLinearColor LavaColor = FLinearColor(1.0f, 0.25f, 0.0f);
+
+	/** Cor da luz que sai da lava */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Lava", meta = (EditCondition = "bShowLava"))
+	FLinearColor LavaLightColor = FLinearColor(1.0f, 0.35f, 0.05f);
+
+	/** Força média da luz da lava (em candelas). Aumente se ficar fraca, diminua se estourar */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Lava", meta = (ClampMin = "0.0", EditCondition = "bShowLava"))
+	float LavaLightIntensity = 2000.0f;
+
+	/** Quanto a luz pulsa: 0 = fixa, 0.5 = varia 50% para mais e para menos */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Lava", meta = (ClampMin = "0.0", ClampMax = "1.0", EditCondition = "bShowLava"))
+	float LavaPulseAmount = 0.35f;
+
+	/** Velocidade da pulsação (ciclos por segundo) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Lava", meta = (ClampMin = "0.0", EditCondition = "bShowLava"))
+	float LavaPulseSpeed = 0.6f;
+
 	/** Quantos cm a arena já desceu (0 = altura original) */
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Arena|State")
 	float CurrentSinkDepth = 0.0f;
@@ -305,6 +363,12 @@ private:
 
 	/** Ajuda a posicionar um pedaço de parede: centro (relativo à plataforma) e tamanho em cm */
 	void PlaceBox(UStaticMeshComponent* Box, const FVector& Center, const FVector& Size);
+
+	/** Posiciona, pinta e liga/desliga a lava e a luz dela. Chamada pelo BuildArena */
+	void BuildLava();
+
+	/** Faz a luz da lava "respirar". Chamada pelo Tick */
+	void UpdateLavaPulse();
 
 	/** Monta os 2 pedaços de parede de um lado da arena */
 	void BuildSide(int32 FirstWallIndex, float SideLength, const FVector& SideCenter, bool bAlongX);
