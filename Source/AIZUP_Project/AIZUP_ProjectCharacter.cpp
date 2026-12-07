@@ -11,6 +11,7 @@
 #include "EnhancedInputSubsystems.h"
 #include "InputActionValue.h"
 #include "AIZUP_Project.h"
+#include "CannonBall.h"
 
 AAIZUP_ProjectCharacter::AAIZUP_ProjectCharacter()
 {
@@ -37,6 +38,11 @@ AAIZUP_ProjectCharacter::AAIZUP_ProjectCharacter()
 	GetCharacterMovement()->MinAnalogWalkSpeed = 20.f;          // velocidade mínima com analógico
 	GetCharacterMovement()->BrakingDecelerationWalking = 2000.f; // quão rápido ele freia ao soltar a tecla
 	GetCharacterMovement()->BrakingDecelerationFalling = 1500.0f;
+
+	// O CharacterMovement já tem um "empurrão automático" de objetos com física.
+	// Desligamos ele para que só o NOSSO código (NotifyHit, lá embaixo) empurre as bolas.
+	// Assim fica fácil de entender e de ajustar pela variável PushForce.
+	GetCharacterMovement()->bEnablePhysicsInteraction = false;
 
 	// --- Câmera top-down ---
 	// CreateDefaultSubobject cria um "componente" (uma peça) dentro do personagem.
@@ -65,6 +71,69 @@ void AAIZUP_ProjectCharacter::BeginPlay()
 	// da câmera antiga (atrás do personagem). Reaplicando no início do jogo,
 	// garantimos que vale o que está na seção "Camera|TopDown".
 	ApplyTopDownCameraSettings();
+
+	// Mesmo motivo: se o Blueprint tiver salvo o empurrão automático ligado, desligamos aqui.
+	GetCharacterMovement()->bEnablePhysicsInteraction = false;
+}
+
+void AAIZUP_ProjectCharacter::NotifyHit(UPrimitiveComponent* MyComp, AActor* Other, UPrimitiveComponent* OtherComp,
+	bool bSelfMoved, FVector HitLocation, FVector HitNormal, FVector NormalImpulse, const FHitResult& Hit)
+{
+	// Primeiro deixa a classe-mãe fazer a parte dela (isso também dispara o "Event Hit" do Blueprint).
+	Super::NotifyHit(MyComp, Other, OtherComp, bSelfMoved, HitLocation, HitNormal, NormalImpulse, Hit);
+
+	// Branch: se empurrar está desligado, para aqui.
+	if (!bCanPushBalls)
+	{
+		return;
+	}
+
+	// Cast: "o Actor em que eu bati é uma bola de canhão?"
+	// Se for, Ball aponta para ela. Se não for (parede, chão...), Ball fica nullptr e saímos.
+	ACannonBall* Ball = Cast<ACannonBall>(Other);
+	if (Ball == nullptr)
+	{
+		return;
+	}
+
+	// Só empurra se fomos NÓS que andamos contra a bola (e não a bola que rolou contra nós).
+	if (!bSelfMoved)
+	{
+		return;
+	}
+
+	// HitNormal é uma seta que sai da bola e aponta para o robô.
+	// Invertendo (-), temos a direção "do robô para a bola": é para lá que a bola deve ir.
+	FVector PushDirection = -HitNormal;
+	PushDirection.Z = 0.0f; // só no chão (sem empurrar para cima ou para baixo)
+
+	// Se o robô estiver em cima da bola, a direção horizontal é quase zero: não empurra.
+	if (PushDirection.IsNearlyZero())
+	{
+		return;
+	}
+	PushDirection.Normalize();
+
+	// Quanto o robô está realmente indo NA DIREÇÃO da bola?
+	// O "produto escalar" (Dot) dá 1 se for de frente, 0 se for de lado, negativo se for se afastando.
+	// Assim, encostar de raspão empurra pouco, e ir de frente empurra com força total.
+	const FVector MoveDirection = GetVelocity().GetSafeNormal2D();
+	const float Alignment = FVector::DotProduct(MoveDirection, PushDirection);
+
+	// Quando o robô para encostado na bola, a velocidade cai para quase zero.
+	// Então também consideramos a direção que o jogador está APERTANDO (WASD).
+	const FVector InputDirection = GetCharacterMovement()->GetCurrentAcceleration().GetSafeNormal2D();
+	const float InputAlignment = FVector::DotProduct(InputDirection, PushDirection);
+
+	// FMath::Max pega o maior dos dois; Clamp prende o valor entre 0 e 1.
+	const float PushAmount = FMath::Clamp(FMath::Max(Alignment, InputAlignment), 0.0f, 1.0f);
+	if (PushAmount <= 0.0f)
+	{
+		return;
+	}
+
+	// Chama a função da bola. Ela usa FORÇA, então a massa da bola faz diferença.
+	Ball->Push(PushDirection, PushForce * PushAmount);
 }
 
 void AAIZUP_ProjectCharacter::ApplyTopDownCameraSettings()
