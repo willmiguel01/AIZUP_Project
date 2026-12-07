@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "TimerManager.h"
 #include "Arena.generated.h"
 
 class AArena;
@@ -43,7 +44,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnBallFellOut, AArena*, Arena, ACa
  *     └─ PlatformRoot   <- TUDO que vai afundar fica pendurado aqui (próximo passo do jogo)
  *         ├─ Floor       (o chão)
  *         ├─ Wall_0..7   (os 8 pedaços de borda)
- *         └─ ArenaZone   (caixa invisível que sabe quais bolas estão em cima da arena)
+ *         └─ ArenaZone   (caixa que MOSTRA no editor a área onde a bola conta como "dentro")
  *
  *  Equivalente em Blueprint: um Blueprint Actor com vários Static Mesh (Cube) e um Box Collision,
  *  posicionados pelo Construction Script.
@@ -70,8 +71,9 @@ class AArena : public AActor
 	TArray<UStaticMeshComponent*> Walls;
 
 	/**
-	 *  Caixa invisível do tamanho da arena (só detecta, não bloqueia nada).
-	 *  Bola entrou na caixa = está em cima da arena. Bola saiu da caixa = caiu para fora.
+	 *  Caixa do tamanho da área "dentro da arena". Ela é só um GUIA VISUAL no editor
+	 *  (linhas azuis): não tem colisão e não aparece no jogo. Quem decide se a bola
+	 *  está dentro é a função IsBallInside, que confere a posição da bola por conta.
 	 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
 	UBoxComponent* ArenaZone;
@@ -107,9 +109,17 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Walls", meta = (ClampMin = "0.0"))
 	float CornerGapWidth = 300.0f;
 
-	/** Altura da caixa invisível que detecta as bolas (cm acima do chão) */
+	/** Altura da área de "dentro" (cm acima do chão). Bola acima disso conta como fora */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Detection", meta = (ClampMin = "50.0"))
 	float ZoneHeight = 500.0f;
+
+	/** De quanto em quanto tempo (segundos) a arena confere onde estão as bolas */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Detection", meta = (ClampMin = "0.02"))
+	float CheckInterval = 0.1f;
+
+	/** Mostrar um aviso amarelo na tela quando uma bola cai (além do Output Log) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Detection")
+	bool bShowOnScreenMessages = true;
 
 	/** Se verdadeiro, a bola que cair para fora some depois de alguns segundos */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Detection")
@@ -153,6 +163,10 @@ public:
 	UFUNCTION(BlueprintPure, Category="Arena")
 	FVector GetRandomPointOnFloor(float EdgeMargin = 150.0f) const;
 
+	/** Verdadeiro se o centro da bola está em cima do chão da arena (dentro da área azul) */
+	UFUNCTION(BlueprintPure, Category="Arena")
+	bool IsBallInside(const ACannonBall* Ball) const;
+
 	/** Soma a massa (kg) de todas as bolas em cima da arena. Base para o afundamento */
 	UFUNCTION(BlueprintPure, Category="Arena")
 	float GetTotalWeightOnArenaKg() const;
@@ -172,20 +186,19 @@ protected:
 
 	virtual void BeginPlay() override;
 
-	/** Chamado quando algo ENTRA na caixa da arena (nó "On Component Begin Overlap") */
-	UFUNCTION()
-	void OnZoneBeginOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp,
-		int32 OtherBodyIndex, bool bFromSweep, const FHitResult& SweepResult);
-
-	/** Chamado quando algo SAI da caixa da arena (nó "On Component End Overlap") */
-	UFUNCTION()
-	void OnZoneEndOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp,
-		int32 OtherBodyIndex);
+	/**
+	 *  Roda a cada CheckInterval segundos (por um Timer): olha todas as bolas do mapa,
+	 *  atualiza a lista BallsOnArena e descobre quais acabaram de sair.
+	 */
+	void CheckBalls();
 
 	/** O que fazer quando uma bola cai: contar, avisar quem estiver ouvindo e (opcional) destruir */
 	void HandleBallFellOut(ACannonBall* Ball);
 
 private:
+
+	/** "Alça" do timer que chama CheckBalls (o valor que o nó "Set Timer by Function Name" devolve) */
+	FTimerHandle CheckTimerHandle;
 
 	/** Ajuda a posicionar um pedaço de parede: centro (relativo à plataforma) e tamanho em cm */
 	void PlaceBox(UStaticMeshComponent* Box, const FVector& Center, const FVector& Size);
