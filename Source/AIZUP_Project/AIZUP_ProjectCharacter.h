@@ -15,82 +15,132 @@ struct FInputActionValue;
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
 
 /**
- *  A simple player-controllable third person character
- *  Implements a controllable orbiting camera
+ *  O personagem do jogador no AIZUP (por enquanto o boneco do template faz o papel do robô).
+ *
+ *  O que mudamos em relação ao template original:
+ *   - A câmera agora é TOP-DOWN: fica no alto, olhando para baixo num ângulo fixo,
+ *     e NÃO gira com o mouse. Ela só segue o personagem.
+ *   - O movimento (WASD / analógico) é relativo à câmera: "W" sempre anda
+ *     para cima da tela, "D" sempre para a direita da tela.
+ *
+ *  Dica: um arquivo .h ("header") é como o "índice" da classe. Ele diz QUAIS
+ *  variáveis e funções existem. O arquivo .cpp diz O QUE cada função faz.
  */
 UCLASS(abstract)
 class AAIZUP_ProjectCharacter : public ACharacter
 {
 	GENERATED_BODY()
 
-	/** Camera boom positioning the camera behind the character */
+	/** "Braço" da câmera (Spring Arm): um bastão invisível que segura a câmera longe do personagem */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
 	USpringArmComponent* CameraBoom;
 
-	/** Follow camera */
+	/** A câmera em si, presa na ponta do braço */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
 	UCameraComponent* FollowCamera;
-	
+
 protected:
 
-	/** Jump Input Action */
+	// ---------------------------------------------------------------------
+	//  Ajustes da câmera top-down
+	//
+	//  UPROPERTY(EditAnywhere) faz a variável aparecer no painel "Details"
+	//  do Blueprint (BP_ThirdPersonCharacter). Assim você pode testar valores
+	//  diferentes no editor, sem precisar recompilar o C++.
+	// ---------------------------------------------------------------------
+
+	/** Distância da câmera até o personagem (em centímetros; 100 = 1 metro) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Camera|TopDown", meta = (ClampMin = "200.0", UIMin = "200.0", UIMax = "4000.0"))
+	float TopDownArmLength = 1400.0f;
+
+	/** Inclinação da câmera em graus. -90 = olhando reto para baixo. -55 = de cima, mas mostrando um pouco de perspectiva 3D */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Camera|TopDown", meta = (ClampMin = "-89.0", ClampMax = "-10.0"))
+	float TopDownPitch = -55.0f;
+
+	/** Para qual direção a câmera "aponta" no mundo (giro horizontal). 0 = olhando para o eixo X do mundo */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Camera|TopDown")
+	float TopDownYaw = 0.0f;
+
+	/** Campo de visão (FOV) da câmera, em graus. Menor = mais "zoom" */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Camera|TopDown", meta = (ClampMin = "30.0", ClampMax = "120.0"))
+	float TopDownFieldOfView = 60.0f;
+
+	/** Se verdadeiro, a câmera segue o personagem com um leve atraso (fica mais suave) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Camera|TopDown")
+	bool bSmoothCameraFollow = true;
+
+	/** Velocidade com que a câmera "alcança" o personagem. Maior = mais grudada */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Camera|TopDown", meta = (EditCondition = "bSmoothCameraFollow", ClampMin = "1.0"))
+	float CameraFollowSpeed = 8.0f;
+
+	// ---------------------------------------------------------------------
+	//  Ações de input (Enhanced Input). Elas são arquivos (assets) na pasta
+	//  Content/Input e já vêm configuradas no Blueprint do template.
+	// ---------------------------------------------------------------------
+
+	/** Ação de pular (barra de espaço) */
 	UPROPERTY(EditAnywhere, Category="Input")
 	UInputAction* JumpAction;
 
-	/** Move Input Action */
+	/** Ação de andar (WASD / analógico esquerdo) */
 	UPROPERTY(EditAnywhere, Category="Input")
 	UInputAction* MoveAction;
 
-	/** Look Input Action */
+	/** Ação de olhar com o analógico direito (desligada na câmera top-down) */
 	UPROPERTY(EditAnywhere, Category="Input")
 	UInputAction* LookAction;
 
-	/** Mouse Look Input Action */
+	/** Ação de olhar com o mouse (desligada na câmera top-down) */
 	UPROPERTY(EditAnywhere, Category="Input")
 	UInputAction* MouseLookAction;
 
 public:
 
-	/** Constructor */
-	AAIZUP_ProjectCharacter();	
+	/** Construtor: roda quando o Unreal cria o personagem. Aqui montamos os componentes */
+	AAIZUP_ProjectCharacter();
 
 protected:
 
-	/** Initialize input action bindings */
+	/** Roda uma vez quando o jogo começa (quando você aperta Play) */
+	virtual void BeginPlay() override;
+
+	/** Liga cada ação de input (andar, pular...) a uma função deste personagem */
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
 
+	/** Aplica os valores da seção "Camera|TopDown" no braço e na câmera */
+	void ApplyTopDownCameraSettings();
+
 protected:
 
-	/** Called for movement input */
+	/** Chamada quando o jogador aperta WASD / mexe o analógico */
 	void Move(const FInputActionValue& Value);
 
-	/** Called for looking input */
+	/** Chamada quando o jogador mexe o mouse / analógico direito */
 	void Look(const FInputActionValue& Value);
 
 public:
 
-	/** Handles move inputs from either controls or UI interfaces */
+	/** Faz o personagem andar. Right = esquerda/direita da tela, Forward = cima/baixo da tela */
 	UFUNCTION(BlueprintCallable, Category="Input")
 	virtual void DoMove(float Right, float Forward);
 
-	/** Handles look inputs from either controls or UI interfaces */
+	/** Girar a câmera. Na câmera top-down isso não faz nada (a câmera é fixa) */
 	UFUNCTION(BlueprintCallable, Category="Input")
 	virtual void DoLook(float Yaw, float Pitch);
 
-	/** Handles jump pressed inputs from either controls or UI interfaces */
+	/** Começa o pulo */
 	UFUNCTION(BlueprintCallable, Category="Input")
 	virtual void DoJumpStart();
 
-	/** Handles jump pressed inputs from either controls or UI interfaces */
+	/** Termina o pulo (soltou o botão) */
 	UFUNCTION(BlueprintCallable, Category="Input")
 	virtual void DoJumpEnd();
 
 public:
 
-	/** Returns CameraBoom subobject **/
+	/** Devolve o braço da câmera **/
 	FORCEINLINE class USpringArmComponent* GetCameraBoom() const { return CameraBoom; }
 
-	/** Returns FollowCamera subobject **/
+	/** Devolve a câmera **/
 	FORCEINLINE class UCameraComponent* GetFollowCamera() const { return FollowCamera; }
 };
-
