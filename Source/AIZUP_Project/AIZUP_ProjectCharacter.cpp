@@ -12,6 +12,9 @@
 #include "InputActionValue.h"
 #include "AIZUP_Project.h"
 #include "CannonBall.h"
+#include "Engine/DamageEvents.h"
+#include "Engine/Engine.h"
+#include "GameFramework/PlayerController.h"
 
 AAIZUP_ProjectCharacter::AAIZUP_ProjectCharacter()
 {
@@ -74,6 +77,128 @@ void AAIZUP_ProjectCharacter::BeginPlay()
 
 	// Mesmo motivo: se o Blueprint tiver salvo o empurrão automático ligado, desligamos aqui.
 	GetCharacterMovement()->bEnablePhysicsInteraction = false;
+
+	// Começa com a vida cheia e mostra na tela.
+	CurrentHealth = MaxHealth;
+	bIsBroken = false;
+	ShowHealthOnScreen();
+}
+
+// =====================================================================
+//  VIDA
+// =====================================================================
+
+float AAIZUP_ProjectCharacter::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent,
+	AController* EventInstigator, AActor* DamageCauser)
+{
+	// Já quebrado, sem dano, ou ainda "piscando" do último dano: ignora.
+	const float Now = GetWorld()->GetTimeSeconds();
+	if (bIsBroken || DamageAmount <= 0.0f || Now < NextDamageAllowedTime)
+	{
+		return 0.0f;
+	}
+
+	// Deixa a classe-mãe fazer a parte dela (ela dispara o "Event AnyDamage" do Blueprint).
+	const float Damage = Super::TakeDamage(DamageAmount, DamageEvent, EventInstigator, DamageCauser);
+	if (Damage <= 0.0f)
+	{
+		return 0.0f;
+	}
+
+	NextDamageAllowedTime = Now + DamageCooldown;
+
+	// Tira a vida, sem deixar ficar negativa (nó "Clamp").
+	CurrentHealth = FMath::Clamp(CurrentHealth - Damage, 0.0f, MaxHealth);
+
+	UE_LOG(LogTemp, Warning, TEXT("Robô levou %.0f de dano de %s. Vida: %.0f / %.0f"),
+		Damage, *GetNameSafe(DamageCauser), CurrentHealth, MaxHealth);
+
+	if (GEngine != nullptr)
+	{
+		GEngine->AddOnScreenDebugMessage(-1, 1.5f, FColor::Red, FString::Printf(TEXT("AI! -%.0f de vida"), Damage));
+	}
+
+	OnHealthChanged.Broadcast(CurrentHealth, MaxHealth);
+	ShowHealthOnScreen();
+
+	if (CurrentHealth <= 0.0f)
+	{
+		HandleBroken();
+	}
+
+	return Damage;
+}
+
+float AAIZUP_ProjectCharacter::Heal(float Amount)
+{
+	if (bIsBroken || Amount <= 0.0f)
+	{
+		return 0.0f;
+	}
+
+	const float OldHealth = CurrentHealth;
+	CurrentHealth = FMath::Min(CurrentHealth + Amount, MaxHealth); // nunca passa do máximo
+	const float Healed = CurrentHealth - OldHealth;
+
+	if (Healed > 0.0f)
+	{
+		OnHealthChanged.Broadcast(CurrentHealth, MaxHealth);
+		ShowHealthOnScreen();
+	}
+
+	return Healed;
+}
+
+void AAIZUP_ProjectCharacter::HandleBroken()
+{
+	// "DoOnce"
+	if (bIsBroken)
+	{
+		return;
+	}
+	bIsBroken = true;
+
+	UE_LOG(LogTemp, Error, TEXT("GAME OVER! O robô quebrou."));
+	if (GEngine != nullptr)
+	{
+		GEngine->AddOnScreenDebugMessage(-1, 10.0f, FColor::Red, TEXT("GAME OVER! O robô quebrou."), true, FVector2D(2.0f, 2.0f));
+	}
+
+	// O robô para: sem andar ("Disable Movement") e sem receber os comandos do teclado ("Disable Input").
+	GetCharacterMovement()->StopMovementImmediately();
+	GetCharacterMovement()->DisableMovement();
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		DisableInput(PC);
+	}
+
+	OnRobotBroken.Broadcast();
+}
+
+void AAIZUP_ProjectCharacter::ShowHealthOnScreen() const
+{
+	if (!bShowHealthOnScreen || GEngine == nullptr)
+	{
+		return;
+	}
+
+	// Barrinha de texto com 10 "quadradinhos".
+	const int32 Filled = FMath::Clamp(FMath::RoundToInt(GetHealthPercent() * 10.0f), 0, 10);
+	FString Bar;
+	for (int32 Index = 0; Index < 10; ++Index)
+	{
+		Bar += (Index < Filled) ? TEXT("#") : TEXT("-");
+	}
+
+	// Cor: verde com bastante vida, amarelo na metade, vermelho perto do fim.
+	const float Percent = GetHealthPercent();
+	const FColor Color = Percent > 0.6f ? FColor::Green : (Percent > 0.3f ? FColor::Yellow : FColor::Red);
+
+	// Mesma "chave" sempre (2000 + ID): a mensagem é substituída, não empilha.
+	// Tempo bem grande: ela fica na tela até a próxima mudança.
+	const uint64 Key = 2000 + GetUniqueID();
+	GEngine->AddOnScreenDebugMessage(Key, 100000.0f, Color,
+		FString::Printf(TEXT("Vida do robô: [%s] %.0f / %.0f"), *Bar, CurrentHealth, MaxHealth));
 }
 
 void AAIZUP_ProjectCharacter::NotifyHit(UPrimitiveComponent* MyComp, AActor* Other, UPrimitiveComponent* OtherComp,

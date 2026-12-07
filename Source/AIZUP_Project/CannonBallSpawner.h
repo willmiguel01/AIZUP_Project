@@ -12,6 +12,10 @@ class USceneComponent;
 class UBillboardComponent;
 
 /**
+ *  [ANTIGO - DESLIGADO] Agora as bolas vêm dos CANHÕES (veja Cannon.h).
+ *  Este spawner só cria bolas se você ligar "Spawn On Begin Play" no Details.
+ *  Pode apagar ele do mapa; deixamos a classe para testes rápidos.
+ *
  *  Spawner de teste: quando o jogo começa, cria algumas bolas de canhão
  *  em posições aleatórias ao redor dele.
  *
@@ -39,6 +43,13 @@ class ACannonBallSpawner : public AActor
 #endif
 
 protected:
+
+	/**
+	 *  DESLIGADO por padrão: as bolas agora vêm dos canhões.
+	 *  Ligue só se quiser testar com bolas caindo do céu como antes.
+	 */
+	UPROPERTY(EditAnywhere, Category="Spawner")
+	bool bSpawnOnBeginPlay = false;
 
 	/** Qual classe de bola criar. Pode ser a C++ (CannonBall) ou um Blueprint filho dela */
 	UPROPERTY(EditAnywhere, Category="Spawner")
