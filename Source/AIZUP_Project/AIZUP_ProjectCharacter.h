@@ -15,6 +15,16 @@ struct FInputActionValue;
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
 
 /**
+ *  "Evento" disparado sempre que a vida muda (dano ou cura).
+ *  Em Blueprint aparece como Event Dispatcher: uma barra de vida (Widget) no futuro
+ *  pode usar "Bind Event to On Health Changed" para se atualizar sozinha.
+ */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnHealthChanged, float, NewHealth, float, MaxHealth);
+
+/** "Evento" disparado uma vez quando a vida chega a 0 */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnRobotBroken);
+
+/**
  *  O personagem do jogador no AIZUP (por enquanto o boneco do template faz o papel do robô).
  *
  *  O que mudamos em relação ao template original:
@@ -90,6 +100,33 @@ protected:
 	bool bCanPushBalls = true;
 
 	// ---------------------------------------------------------------------
+	//  VIDA DO ROBÔ (seção "Health")
+	// ---------------------------------------------------------------------
+
+	/** Vida máxima (e inicial) do robô */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Health", meta = (ClampMin = "1.0"))
+	float MaxHealth = 100.0f;
+
+	/**
+	 *  Depois de levar dano, o robô fica X segundos sem poder levar dano de novo.
+	 *  Evita que UMA bola tire vida duas vezes (a pancada e a queda no mesmo instante).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Health", meta = (ClampMin = "0.0"))
+	float DamageCooldown = 0.75f;
+
+	/** Mostra a vida no canto da tela (mensagem de debug, até termos um HUD de verdade) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Health")
+	bool bShowHealthOnScreen = true;
+
+	/** Vida agora (só leitura: veja no Details durante o Play) */
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Health")
+	float CurrentHealth = 100.0f;
+
+	/** Verdadeiro depois que a vida chegou a 0 */
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Health")
+	bool bIsBroken = false;
+
+	// ---------------------------------------------------------------------
 	//  Ações de input (Enhanced Input). Elas são arquivos (assets) na pasta
 	//  Content/Input e já vêm configuradas no Blueprint do template.
 	// ---------------------------------------------------------------------
@@ -115,6 +152,42 @@ public:
 	/** Construtor: roda quando o Unreal cria o personagem. Aqui montamos os componentes */
 	AAIZUP_ProjectCharacter();
 
+	/** Disparado quando a vida muda */
+	UPROPERTY(BlueprintAssignable, Category="Health")
+	FOnHealthChanged OnHealthChanged;
+
+	/** Disparado quando a vida chega a 0 */
+	UPROPERTY(BlueprintAssignable, Category="Health")
+	FOnRobotBroken OnRobotBroken;
+
+	/**
+	 *  Recebe dano. É chamada pelo Unreal quando alguém usa "Apply Damage" neste Actor
+	 *  (em Blueprint é o "Event AnyDamage"). As bolas de canhão chamam isso.
+	 */
+	virtual float TakeDamage(float DamageAmount, struct FDamageEvent const& DamageEvent,
+		class AController* EventInstigator, AActor* DamageCauser) override;
+
+	/**
+	 *  CURA o robô (sem passar da vida máxima). Ainda ninguém chama:
+	 *  é para a próxima etapa, das CHAVES DE FENDA espalhadas pela arena.
+	 *  Devolve quanto de vida foi realmente recuperado.
+	 */
+	UFUNCTION(BlueprintCallable, Category="Health")
+	float Heal(float Amount);
+
+	UFUNCTION(BlueprintPure, Category="Health")
+	float GetHealth() const { return CurrentHealth; }
+
+	UFUNCTION(BlueprintPure, Category="Health")
+	float GetMaxHealth() const { return MaxHealth; }
+
+	/** De 0 a 1 (bom para uma barra de vida) */
+	UFUNCTION(BlueprintPure, Category="Health")
+	float GetHealthPercent() const { return MaxHealth > 0.0f ? CurrentHealth / MaxHealth : 0.0f; }
+
+	UFUNCTION(BlueprintPure, Category="Health")
+	bool IsBroken() const { return bIsBroken; }
+
 protected:
 
 	/** Roda uma vez quando o jogo começa (quando você aperta Play) */
@@ -122,6 +195,12 @@ protected:
 
 	/** Liga cada ação de input (andar, pular...) a uma função deste personagem */
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
+
+	/** A vida chegou a 0: game over simples (mensagem + robô para de andar) */
+	void HandleBroken();
+
+	/** Escreve "Vida: ███░░ 60/100" na tela */
+	void ShowHealthOnScreen() const;
 
 	/** Aplica os valores da seção "Camera|TopDown" no braço e na câmera */
 	void ApplyTopDownCameraSettings();
@@ -158,6 +237,11 @@ public:
 	/** Termina o pulo (soltou o botão) */
 	UFUNCTION(BlueprintCallable, Category="Input")
 	virtual void DoJumpEnd();
+
+private:
+
+	/** Momento (em segundos de jogo) em que o robô pode levar dano de novo */
+	float NextDamageAllowedTime = 0.0f;
 
 public:
 

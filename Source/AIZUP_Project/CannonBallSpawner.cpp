@@ -34,6 +34,13 @@ void ACannonBallSpawner::BeginPlay()
 {
 	Super::BeginPlay();
 
+	// Desligado? Não faz nada (as bolas agora vêm dos canhões).
+	if (!bSpawnOnBeginPlay)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Spawner %s está desligado (as bolas agora vêm dos canhões). Pode apagar ele do mapa."), *GetName());
+		return;
+	}
+
 	// Se ninguém escolheu a arena no Details, procuramos uma no mapa.
 	// TActorIterator passa por todos os Actors de um tipo no mundo
 	// (é o nó "Get All Actors Of Class" pegando o primeiro resultado).

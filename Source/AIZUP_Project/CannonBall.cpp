@@ -5,6 +5,11 @@
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
+#include "ImpactWarning.h"
+#include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/DamageType.h"
+#include "Kismet/GameplayStatics.h"
 
 // A esfera básica do Unreal ("/Engine/BasicShapes/Sphere") tem 100 cm de diâmetro, ou seja, raio 50.
 // Guardamos isso numa constante para calcular a escala a partir do raio que você escolher.
@@ -120,4 +125,129 @@ void ACannonBall::SetRadius(float NewRadius)
 {
 	Radius = FMath::Max(5.0f, NewRadius);
 	ApplyBallSettings();
+}
+
+// =====================================================================
+//  VOO E DANO
+// =====================================================================
+
+void ACannonBall::BeginPlay()
+{
+	Super::BeginPlay();
+
+	// "Bind Event to On Component Hit": quando a esfera bater em algo, o Unreal chama OnBallHit.
+	// AddDynamic(quem ouve, &função) é exatamente o fio vermelho ligando o evento a uma função.
+	if (BallMesh != nullptr)
+	{
+		BallMesh->OnComponentHit.AddDynamic(this, &ACannonBall::OnBallHit);
+	}
+}
+
+void ACannonBall::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	// Se a bola for destruída ainda no ar, não deixamos o círculo vermelho "órfão" no chão.
+	if (IsValid(WarningMarker))
+	{
+		WarningMarker->Destroy();
+	}
+	WarningMarker = nullptr;
+
+	Super::EndPlay(EndPlayReason);
+}
+
+void ACannonBall::LaunchFromCannon(const FVector& Velocity, float InLandingRadius, AImpactWarning* InWarning)
+{
+	if (BallMesh == nullptr)
+	{
+		return;
+	}
+
+	bInFlight = true;
+	LandingRadius = InLandingRadius;
+	WarningMarker = InWarning;
+
+	// Sem freio de ar durante o voo: a conta do canhão considera só a gravidade.
+	BallMesh->SetLinearDamping(0.0f);
+	BallMesh->SetAngularDamping(0.0f);
+
+	// "Set Physics Linear Velocity": a bola sai do canhão já com esta velocidade.
+	// (Diferente de AddForce/AddImpulse, aqui dizemos a velocidade exata, sem depender da massa.)
+	BallMesh->SetPhysicsLinearVelocity(Velocity);
+}
+
+void ACannonBall::OnBallHit(UPrimitiveComponent* HitComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp,
+	FVector NormalImpulse, const FHitResult& Hit)
+{
+	// Batidas no próprio canhão que atirou (o Owner) não contam.
+	if (OtherActor == nullptr || OtherActor == GetOwner())
+	{
+		return;
+	}
+
+	// 1) PANCADA: bateu num Pawn (o robô, ou inimigos no futuro) com velocidade alta?
+	//    Cast<APawn> = "isto é um Pawn?" (nó "Cast To Pawn").
+	if (APawn* HitPawn = Cast<APawn>(OtherActor))
+	{
+		const float Speed = BallMesh->GetPhysicsLinearVelocity().Size();
+		if (Speed >= MinHitSpeed)
+		{
+			// "Apply Damage": manda dano para o Actor. Quem recebe decide o que fazer
+			// (no robô isso cai na função TakeDamage, que é o "Event AnyDamage").
+			UGameplayStatics::ApplyDamage(HitPawn, GetScaledDamage(HitDamage), nullptr, this, UDamageType::StaticClass());
+		}
+	}
+
+	// 2) QUEDA: se é a primeira batida depois de sair do canhão, a bola "pousou".
+	if (bInFlight)
+	{
+		HandleLanding();
+	}
+}
+
+void ACannonBall::HandleLanding()
+{
+	// "DoOnce": só a primeira batida conta como pouso.
+	bInFlight = false;
+
+	// Religa o freio de ar normal da bola (os valores do Details).
+	ApplyBallSettings();
+
+	// Apaga o círculo vermelho.
+	if (IsValid(WarningMarker))
+	{
+		WarningMarker->Destroy();
+	}
+	WarningMarker = nullptr;
+
+	// Procura Pawns DENTRO do círculo vermelho e machuca.
+	// Medimos a distância só no chão (2D), somando um pouquinho pelo corpo do robô.
+	const FVector Impact = GetActorLocation();
+	for (TActorIterator<APawn> It(GetWorld()); It; ++It)
+	{
+		APawn* Pawn = *It;
+		const FVector PawnLocation = Pawn->GetActorLocation();
+
+		// FVector::Dist2D = distância ignorando a altura.
+		const float Distance2D = FVector::Dist2D(Impact, PawnLocation);
+		const bool bInsideCircle = Distance2D <= LandingRadius + 40.0f;
+
+		// E a altura tem que ser parecida (não machuca quem está muito acima ou abaixo).
+		const bool bSameHeight = FMath::Abs(Impact.Z - PawnLocation.Z) <= 300.0f;
+
+		if (bInsideCircle && bSameHeight)
+		{
+			UGameplayStatics::ApplyDamage(Pawn, GetScaledDamage(LandingDamage), nullptr, this, UDamageType::StaticClass());
+		}
+	}
+}
+
+float ACannonBall::GetScaledDamage(float BaseDamage) const
+{
+	if (!bScaleDamageWithMass)
+	{
+		return BaseDamage;
+	}
+
+	// Regra de três: bola de 120 kg com referência 60 kg = dobro do dano.
+	return BaseDamage * (MassKg / FMath::Max(1.0f, ReferenceMassKg));
 }
