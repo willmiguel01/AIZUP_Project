@@ -5,6 +5,9 @@
 #include "Components/BoxComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
@@ -72,13 +75,14 @@ AArena::AArena()
 		Walls.Add(Wall);
 	}
 
-	// --- Caixa de detecção ---
+	// --- Caixa-guia da área "dentro" ---
 	ArenaZone = CreateDefaultSubobject<UBoxComponent>(TEXT("ArenaZone"));
 	ArenaZone->SetupAttachment(PlatformRoot);
 
-	// "OverlapAllDynamic": não bloqueia nada, só AVISA quando algo que se move encosta.
-	ArenaZone->SetCollisionProfileName(TEXT("OverlapAllDynamic"));
-	ArenaZone->SetGenerateOverlapEvents(true);
+	// Sem colisão nenhuma: ela só desenha as linhas no editor.
+	ArenaZone->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	ArenaZone->SetGenerateOverlapEvents(false);
+	ArenaZone->SetHiddenInGame(true);
 
 	// Uma cor diferente para a caixa no editor (ela fica invisível no jogo).
 	ArenaZone->ShapeColor = FColor::Cyan;
@@ -184,48 +188,57 @@ void AArena::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// Ligamos os eventos da caixa às nossas funções.
-	// AddDynamic é o "Bind Event" do Blueprint: "quando acontecer X, chame a função Y".
-	ArenaZone->OnComponentBeginOverlap.AddDynamic(this, &AArena::OnZoneBeginOverlap);
-	ArenaZone->OnComponentEndOverlap.AddDynamic(this, &AArena::OnZoneEndOverlap);
+	// Liga um Timer que chama CheckBalls a cada CheckInterval segundos, para sempre (true = repetir).
+	// É o nó "Set Timer by Event" com "Looping" marcado.
+	GetWorldTimerManager().SetTimer(CheckTimerHandle, this, &AArena::CheckBalls, CheckInterval, true);
 
-	// Bolas que já estavam em cima da arena ANTES desse bind (por exemplo, se o spawner
-	// rodou o BeginPlay antes da arena) não dispararam o Begin Overlap. Pegamos elas aqui.
-	TArray<AActor*> AlreadyInside;
-	ArenaZone->GetOverlappingActors(AlreadyInside, ACannonBall::StaticClass());
-	for (AActor* Actor : AlreadyInside)
-	{
-		BallsOnArena.AddUnique(Cast<ACannonBall>(Actor));
-	}
+	UE_LOG(LogTemp, Warning, TEXT("Arena: detecção de bolas ligada (%s)"), *GetName());
 }
 
-void AArena::OnZoneBeginOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp,
-	int32 OtherBodyIndex, bool bFromSweep, const FHitResult& SweepResult)
+bool AArena::IsBallInside(const ACannonBall* Ball) const
 {
-	// Cast = "Cast To CannonBall" do Blueprint. Se não for uma bola (ex.: o robô), dá nullptr e ignoramos.
-	if (ACannonBall* Ball = Cast<ACannonBall>(OtherActor))
+	if (!IsValid(Ball))
 	{
-		// AddUnique só adiciona se ainda não estiver na lista (evita contar a mesma bola 2 vezes).
-		BallsOnArena.AddUnique(Ball);
+		return false;
 	}
+
+	// Convertemos a posição da bola do "mundo" para o "local" da plataforma.
+	// Assim (0,0,0) é o centro do chão, e não importa onde/como a arena foi colocada.
+	// É o nó "Inverse Transform Location" do Blueprint.
+	const FVector Local = PlatformRoot->GetComponentTransform().InverseTransformPosition(Ball->GetActorLocation());
+
+	// Dentro = o centro da bola está acima do chão (no X e no Y) e não caiu abaixo dele.
+	const bool bInsideX = FMath::Abs(Local.X) <= ArenaSize.X * 0.5f;
+	const bool bInsideY = FMath::Abs(Local.Y) <= ArenaSize.Y * 0.5f;
+	const bool bInsideZ = Local.Z >= -FloorThickness && Local.Z <= ZoneHeight;
+
+	return bInsideX && bInsideY && bInsideZ;
 }
 
-void AArena::OnZoneEndOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp,
-	int32 OtherBodyIndex)
+void AArena::CheckBalls()
 {
-	ACannonBall* Ball = Cast<ACannonBall>(OtherActor);
-	if (Ball == nullptr)
+	// 1) Guardamos quem estava dentro na checagem anterior...
+	const TArray<ACannonBall*> PreviouslyInside = BallsOnArena;
+
+	// 2) ...e montamos a lista de novo, olhando TODAS as bolas do mapa
+	//    (TActorIterator = nó "Get All Actors Of Class" + "For Each Loop").
+	BallsOnArena.Reset();
+	for (TActorIterator<ACannonBall> It(GetWorld()); It; ++It)
 	{
-		return;
+		ACannonBall* Ball = *It;
+		if (!Ball->IsActorBeingDestroyed() && IsBallInside(Ball))
+		{
+			BallsOnArena.Add(Ball);
+		}
 	}
 
-	// Remove retorna quantos itens tirou. Se for 0, a bola nem estava contada na arena.
-	const bool bWasOnArena = BallsOnArena.Remove(Ball) > 0;
-
-	// Quando uma bola é destruída ela também "sai" da caixa. Isso NÃO é cair para fora.
-	if (bWasOnArena && !Ball->IsActorBeingDestroyed())
+	// 3) Quem estava dentro antes e agora não está mais = acabou de cair para fora.
+	for (ACannonBall* Ball : PreviouslyInside)
 	{
-		HandleBallFellOut(Ball);
+		if (IsValid(Ball) && !Ball->IsActorBeingDestroyed() && !BallsOnArena.Contains(Ball))
+		{
+			HandleBallFellOut(Ball);
+		}
 	}
 }
 
@@ -234,8 +247,16 @@ void AArena::HandleBallFellOut(ACannonBall* Ball)
 	++BallsKnockedOut;
 
 	// Mensagem no Output Log (Window > Output Log). É o "Print String" que só vai pro log.
-	UE_LOG(LogTemp, Log, TEXT("Arena: bola %s caiu para fora! Total: %d. Peso na arena agora: %.0f kg"),
+	// Warning (amarelo) para ser fácil de achar no meio das outras mensagens.
+	UE_LOG(LogTemp, Warning, TEXT("Arena: bola %s caiu para fora! Total: %d. Peso na arena agora: %.0f kg"),
 		*Ball->GetName(), BallsKnockedOut, GetTotalWeightOnArenaKg());
+
+	// Aviso na tela do jogo (é o "Print String" do Blueprint).
+	if (bShowOnScreenMessages && GEngine != nullptr)
+	{
+		GEngine->AddOnScreenDebugMessage(-1, 3.0f, FColor::Yellow,
+			FString::Printf(TEXT("Bola pra fora! Total: %d"), BallsKnockedOut));
+	}
 
 	// Avisa quem estiver "ouvindo" (Blueprints ligados no On Ball Fell Out). É o "Call" do Event Dispatcher.
 	OnBallFellOut.Broadcast(this, Ball);
