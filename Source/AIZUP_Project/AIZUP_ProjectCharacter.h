@@ -74,6 +74,22 @@ protected:
 	float CameraFollowSpeed = 8.0f;
 
 	// ---------------------------------------------------------------------
+	//  Empurrar bolas de canhão
+	// ---------------------------------------------------------------------
+
+	/**
+	 *  Força que o robô faz ao empurrar uma bola, aplicada a cada frame de contato.
+	 *  A unidade é kg·cm/s²: com 150000, uma bola de 50 kg acelera 3000 cm/s²
+	 *  e uma de 150 kg só 1000 cm/s². Quer bolas mais "pesadas"? Diminua aqui.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Push", meta = (ClampMin = "0.0", UIMax = "1000000.0"))
+	float PushForce = 150000.0f;
+
+	/** Desliga/liga o empurrão (útil para testar ou para power-ups no futuro) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Push")
+	bool bCanPushBalls = true;
+
+	// ---------------------------------------------------------------------
 	//  Ações de input (Enhanced Input). Elas são arquivos (assets) na pasta
 	//  Content/Input e já vêm configuradas no Blueprint do template.
 	// ---------------------------------------------------------------------
@@ -109,6 +125,13 @@ protected:
 
 	/** Aplica os valores da seção "Camera|TopDown" no braço e na câmera */
 	void ApplyTopDownCameraSettings();
+
+	/**
+	 *  Chamada pelo Unreal sempre que o personagem BATE em algo bloqueante
+	 *  (é o "Event Hit" do Blueprint). Usamos para empurrar as bolas de canhão.
+	 */
+	virtual void NotifyHit(class UPrimitiveComponent* MyComp, AActor* Other, class UPrimitiveComponent* OtherComp,
+		bool bSelfMoved, FVector HitLocation, FVector HitNormal, FVector NormalImpulse, const FHitResult& Hit) override;
 
 protected:
 
