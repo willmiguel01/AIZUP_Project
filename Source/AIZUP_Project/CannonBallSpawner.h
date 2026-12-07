@@ -7,6 +7,7 @@
 #include "CannonBallSpawner.generated.h"
 
 class ACannonBall;
+class AArena;
 class USceneComponent;
 class UBillboardComponent;
 
@@ -15,7 +16,10 @@ class UBillboardComponent;
  *  em posições aleatórias ao redor dele.
  *
  *  Como usar: arraste o "Cannon Ball Spawner" do Place Actors / Content Browser
- *  (pasta C++ Classes) para o mapa, um pouco acima do chão, e aperte Play.
+ *  (pasta C++ Classes) para o mapa e aperte Play.
+ *
+ *  Se existir uma Arena no mapa, as bolas nascem EM CIMA DELA automaticamente
+ *  (não importa onde o spawner esteja). Sem arena, nascem ao redor do spawner.
  *
  *  Mais tarde este mesmo Actor pode virar o "canhão" de verdade, disparando bolas.
  */
@@ -47,6 +51,25 @@ protected:
 	/** Raio (em cm) do círculo ao redor do spawner onde as bolas aparecem */
 	UPROPERTY(EditAnywhere, Category="Spawner", meta = (ClampMin = "0.0"))
 	float SpawnRadius = 800.0f;
+
+	/**
+	 *  Arena onde as bolas devem nascer. Pode escolher no Details (conta-gotas)
+	 *  ou deixar vazio: com "Find Arena Automatically" ligado, o spawner acha a primeira Arena do mapa.
+	 */
+	UPROPERTY(EditAnywhere, Category="Spawner|Arena")
+	AArena* TargetArena = nullptr;
+
+	/** Procurar uma Arena no mapa sozinho quando TargetArena estiver vazio */
+	UPROPERTY(EditAnywhere, Category="Spawner|Arena")
+	bool bFindArenaAutomatically = true;
+
+	/** Altura (cm) acima do chão da arena onde a bola aparece (ela cai e quica um pouco) */
+	UPROPERTY(EditAnywhere, Category="Spawner|Arena", meta = (ClampMin = "0.0"))
+	float SpawnHeightAboveArena = 200.0f;
+
+	/** Distância mínima (cm) das bordas da arena para a bola nascer */
+	UPROPERTY(EditAnywhere, Category="Spawner|Arena", meta = (ClampMin = "0.0"))
+	float ArenaEdgeMargin = 200.0f;
 
 	/** Massa mínima sorteada para cada bola (kg) */
 	UPROPERTY(EditAnywhere, Category="Spawner|Ball", meta = (ClampMin = "1.0"))
