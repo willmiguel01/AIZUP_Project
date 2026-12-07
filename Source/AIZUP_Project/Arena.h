@@ -21,6 +21,12 @@ class UStaticMeshComponent;
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnBallFellOut, AArena*, Arena, ACannonBall*, Ball);
 
 /**
+ *  "Evento" disparado UMA vez quando a arena chega na profundidade máxima (game over).
+ *  No futuro, uma tela de Game Over pode se ligar nele ("Bind Event to On Arena Sunk").
+ */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnArenaSunk, AArena*, Arena);
+
+/**
  *  A arena do AIZUP: um chão quadrado/retangular com bordas baixas que têm ABERTURAS,
  *  por onde o robô empurra as bolas de canhão para fora.
  *
@@ -41,7 +47,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnBallFellOut, AArena*, Arena, ACa
  *  Organização dos componentes (é o que você vê no painel Components):
  *
  *    Root (fica parado)
- *     └─ PlatformRoot   <- TUDO que vai afundar fica pendurado aqui (próximo passo do jogo)
+ *     └─ PlatformRoot   <- TUDO que afunda fica pendurado aqui (é ele que desce)
  *         ├─ Floor       (o chão)
  *         ├─ Wall_0..7   (os 8 pedaços de borda)
  *         └─ ArenaZone   (caixa que MOSTRA no editor a área onde a bola conta como "dentro")
@@ -58,7 +64,7 @@ class AArena : public AActor
 	UPROPERTY(VisibleAnywhere, Category="Components", meta = (AllowPrivateAccess = "true"))
 	USceneComponent* Root;
 
-	/** "Pai" de tudo que afunda. No próximo passo vamos mover só ESTE componente para baixo */
+	/** "Pai" de tudo que afunda. O afundamento move só ESTE componente para baixo */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
 	USceneComponent* PlatformRoot;
 
@@ -141,13 +147,89 @@ protected:
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Arena|State")
 	int32 BallsKnockedOut = 0;
 
+	// ---------------------------------------------------------------------
+	//  AFUNDAMENTO (seção "Arena|Sinking" no Details).
+	//  Todos os números podem ser mudados no editor, sem recompilar.
+	//
+	//  Ideia geral:
+	//   - Peso acima do LIMITE  -> a arena desce. Quanto mais excesso, mais rápido.
+	//   - Peso abaixo do limite -> a arena para e (se ligado) sobe devagar de volta.
+	//   - A VELOCIDADE nunca muda de repente: ela "escorrega" até o valor novo
+	//     (é o "pré slow" que você pediu), por isso não começa nem para do nada.
+	// ---------------------------------------------------------------------
+
+	/** Peso (kg) que a arena aguenta sem afundar. Só ACIMA disso ela começa a descer */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Sinking", meta = (ClampMin = "0.0"))
+	float WeightLimitKg = 250.0f;
+
+	/**
+	 *  Quantos cm/s a arena desce para cada kg ACIMA do limite.
+	 *  Ex.: 0.2 -> com 100 kg de excesso ela desce 20 cm/s.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Sinking", meta = (ClampMin = "0.0"))
+	float SinkSpeedPerKg = 0.2f;
+
+	/** Velocidade máxima de descida (cm/s), não importa quanto peso tenha */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Sinking", meta = (ClampMin = "0.0"))
+	float MaxSinkSpeed = 60.0f;
+
+	/**
+	 *  Suavidade da mudança de velocidade (o "pré slow").
+	 *  MENOR = mais lento para acelerar e para frear (mais "pesado").
+	 *  MAIOR = reage mais rápido. Bons valores: entre 0.5 e 3.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Sinking", meta = (ClampMin = "0.05", UIMax = "10.0"))
+	float SpeedSmoothing = 1.0f;
+
+	/** Se verdadeiro, quando o peso volta para baixo do limite a arena sobe de volta devagar */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Sinking")
+	bool bRiseWhenUnderLimit = true;
+
+	/** Velocidade máxima de subida (cm/s) quando o peso está abaixo do limite */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Sinking", meta = (ClampMin = "0.0", EditCondition = "bRiseWhenUnderLimit"))
+	float RiseSpeed = 15.0f;
+
+	/**
+	 *  Nos últimos X cm antes de chegar na altura original, a subida vai freando,
+	 *  para a arena "encaixar" de volta suave em vez de bater no lugar.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Sinking", meta = (ClampMin = "1.0", EditCondition = "bRiseWhenUnderLimit"))
+	float RiseSlowdownDistance = 30.0f;
+
+	/** Profundidade (cm) em que a arena é considerada afundada: GAME OVER */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Sinking", meta = (ClampMin = "10.0"))
+	float MaxSinkDepth = 600.0f;
+
+	/** Mostra na tela o peso atual / limite, a profundidade e a velocidade */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Arena|Sinking")
+	bool bShowSinkDebug = true;
+
+	/** Quantos cm a arena já desceu (0 = altura original) */
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Arena|State")
+	float CurrentSinkDepth = 0.0f;
+
+	/** Velocidade vertical atual em cm/s (positivo = descendo, negativo = subindo) */
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Arena|State")
+	float CurrentSinkSpeed = 0.0f;
+
+	/** Vira verdadeiro quando a arena chega na profundidade máxima */
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Arena|State")
+	bool bArenaSunk = false;
+
 public:
 
 	/** Disparado sempre que uma bola cai para fora da arena */
 	UPROPERTY(BlueprintAssignable, Category="Arena")
 	FOnBallFellOut OnBallFellOut;
 
+	/** Disparado uma vez quando a arena afunda de vez (game over) */
+	UPROPERTY(BlueprintAssignable, Category="Arena")
+	FOnArenaSunk OnArenaSunk;
+
 	AArena();
+
+	/** Roda a cada frame (é o "Event Tick"). Aqui mora o afundamento */
+	virtual void Tick(float DeltaSeconds) override;
 
 	/** Roda no editor a cada mudança (Construction Script): monta chão e bordas */
 	virtual void OnConstruction(const FTransform& Transform) override;
@@ -179,7 +261,19 @@ public:
 	UFUNCTION(BlueprintPure, Category="Arena")
 	int32 GetBallsKnockedOut() const { return BallsKnockedOut; }
 
-	/** O componente que vai descer quando a arena afundar */
+	/** Quantos cm a arena já afundou */
+	UFUNCTION(BlueprintPure, Category="Arena")
+	float GetSinkDepth() const { return CurrentSinkDepth; }
+
+	/** De 0 (altura original) a 1 (afundou de vez). Bom para uma barra na tela no futuro */
+	UFUNCTION(BlueprintPure, Category="Arena")
+	float GetSinkPercent() const { return MaxSinkDepth > 0.0f ? CurrentSinkDepth / MaxSinkDepth : 0.0f; }
+
+	/** Verdadeiro depois do game over */
+	UFUNCTION(BlueprintPure, Category="Arena")
+	bool IsArenaSunk() const { return bArenaSunk; }
+
+	/** O componente que desce quando a arena afunda */
 	FORCEINLINE USceneComponent* GetPlatformRoot() const { return PlatformRoot; }
 
 protected:
@@ -194,6 +288,15 @@ protected:
 
 	/** O que fazer quando uma bola cai: contar, avisar quem estiver ouvindo e (opcional) destruir */
 	void HandleBallFellOut(ACannonBall* Ball);
+
+	/** Calcula a velocidade, move a plataforma e confere o game over. Chamada pelo Tick */
+	void UpdateSinking(float DeltaSeconds);
+
+	/** A arena chegou no fundo: avisa na tela, no log e para quem estiver ouvindo */
+	void HandleArenaSunk();
+
+	/** Escreve peso / limite / profundidade na tela */
+	void ShowSinkDebug(float WeightKg) const;
 
 private:
 

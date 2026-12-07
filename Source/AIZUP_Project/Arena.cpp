@@ -21,8 +21,9 @@ static constexpr int32 NumWalls = 8;
 
 AArena::AArena()
 {
-	// A arena ainda não precisa de Tick. Quando fizermos o afundamento, vamos ligar.
-	PrimaryActorTick.bCanEverTick = false;
+	// Agora a arena PRECISA de Tick: o afundamento é calculado a cada frame.
+	// (É como ter o nó "Event Tick" ligado no Blueprint.)
+	PrimaryActorTick.bCanEverTick = true;
 
 	// --- Hierarquia de componentes ---
 	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
@@ -30,6 +31,11 @@ AArena::AArena()
 
 	PlatformRoot = CreateDefaultSubobject<USceneComponent>(TEXT("PlatformRoot"));
 	PlatformRoot->SetupAttachment(Root);
+
+	// "Mobility = Movable": sem isso o Unreal NÃO deixa a plataforma se mexer durante o jogo
+	// (é a opção Mobility no Details: Static / Stationary / Movable).
+	Root->SetMobility(EComponentMobility::Movable);
+	PlatformRoot->SetMobility(EComponentMobility::Movable);
 
 	// Buscamos o cubo e os materiais que já vêm com o Unreal (pasta Engine).
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMesh(TEXT("/Engine/BasicShapes/Cube.Cube"));
@@ -50,6 +56,7 @@ AArena::AArena()
 	}
 	// "BlockAll": tudo bate no chão (robô e bolas ficam em cima dele).
 	Floor->SetCollisionProfileName(TEXT("BlockAll"));
+	Floor->SetMobility(EComponentMobility::Movable);
 
 	// --- Paredes ---
 	// Um laço que cria os 8 pedaços. Cada componente precisa de um NOME diferente,
@@ -68,6 +75,7 @@ AArena::AArena()
 			Wall->SetMaterial(0, WallMaterial.Object);
 		}
 		Wall->SetCollisionProfileName(TEXT("BlockAll"));
+		Wall->SetMobility(EComponentMobility::Movable);
 
 		// Impede o robô de "subir degrau" em cima da borda.
 		Wall->CanCharacterStepUpOn = ECB_No;
@@ -78,6 +86,7 @@ AArena::AArena()
 	// --- Caixa-guia da área "dentro" ---
 	ArenaZone = CreateDefaultSubobject<UBoxComponent>(TEXT("ArenaZone"));
 	ArenaZone->SetupAttachment(PlatformRoot);
+	ArenaZone->SetMobility(EComponentMobility::Movable);
 
 	// Sem colisão nenhuma: ela só desenha as linhas no editor.
 	ArenaZone->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -297,8 +306,165 @@ float AArena::GetTotalWeightOnArenaKg() const
 		}
 	}
 
-	// PRÓXIMO PASSO (afundamento): ligar o Tick da arena e, a cada frame,
-	// descer o PlatformRoot proporcionalmente a este Total. Por exemplo:
-	//   PlatformRoot->SetRelativeLocation(FVector(0, 0, -Total * CmPorKg));
 	return Total;
+}
+
+// =====================================================================
+//  AFUNDAMENTO
+// =====================================================================
+
+void AArena::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+	// O Tick é o "Event Tick" do Blueprint: roda uma vez por frame.
+	// DeltaSeconds é o "Delta Seconds" do nó: quanto tempo passou desde o frame anterior
+	// (ex.: 0.016 s a 60 FPS). Multiplicar por ele deixa o movimento igual em qualquer FPS.
+	UpdateSinking(DeltaSeconds);
+}
+
+void AArena::UpdateSinking(float DeltaSeconds)
+{
+	// Depois do game over a arena fica parada lá no fundo.
+	if (bArenaSunk)
+	{
+		return;
+	}
+
+	// ---------------------------------------------------------------
+	// 1) QUANTO PESO TEM AGORA, E QUANTO PASSA DO LIMITE?
+	// ---------------------------------------------------------------
+	const float WeightKg = GetTotalWeightOnArenaKg();
+	const float ExcessKg = WeightKg - WeightLimitKg;   // positivo = passou do limite
+
+	// ---------------------------------------------------------------
+	// 2) QUAL VELOCIDADE A ARENA "QUER" TER? (o alvo)
+	//    Isto é um "Branch" com dois caminhos:
+	// ---------------------------------------------------------------
+	float TargetSpeed = 0.0f;
+
+	if (ExcessKg > 0.0f)
+	{
+		// Passou do limite: descer. Velocidade proporcional ao excesso,
+		// mas nunca acima de MaxSinkSpeed. FMath::Min é o nó "Min".
+		TargetSpeed = FMath::Min(ExcessKg * SinkSpeedPerKg, MaxSinkSpeed);
+	}
+	else if (bRiseWhenUnderLimit && CurrentSinkDepth > 0.0f)
+	{
+		// Abaixo do limite e a arena está afundada: subir (velocidade NEGATIVA = para cima).
+		// Perto da altura original a subida vai freando:
+		//   Alpha = 1 longe do topo, e vai até 0 conforme chega nos últimos RiseSlowdownDistance cm.
+		// FMath::Clamp é o nó "Clamp (float)": prende o valor entre 0 e 1.
+		const float Alpha = FMath::Clamp(CurrentSinkDepth / RiseSlowdownDistance, 0.0f, 1.0f);
+
+		// Um mínimo de 10% para ela não ficar "quase chegando" para sempre.
+		TargetSpeed = -RiseSpeed * FMath::Max(Alpha, 0.1f);
+	}
+	// else: abaixo do limite e sem subir -> TargetSpeed = 0 (a arena só para, suave).
+
+	// ---------------------------------------------------------------
+	// 3) O "PRÉ SLOW": a velocidade atual vai ATÉ o alvo aos poucos.
+	//
+	//    FMath::FInterpTo(Atual, Alvo, DeltaSeconds, Suavidade) é o nó "FInterp To".
+	//    A cada frame ele anda um pedaço do caminho entre o valor atual e o alvo.
+	//    Resultado: ao passar do limite a arena COMEÇA devagar e vai acelerando;
+	//    ao voltar abaixo do limite ela vai FREANDO até parar, sem tranco.
+	//    (Lembra uma Timeline/Lerp, só que o alvo pode mudar a qualquer momento.)
+	// ---------------------------------------------------------------
+	CurrentSinkSpeed = FMath::FInterpTo(CurrentSinkSpeed, TargetSpeed, DeltaSeconds, SpeedSmoothing);
+
+	// ---------------------------------------------------------------
+	// 4) ANDA COM A PLATAFORMA: posição nova = posição + velocidade x tempo.
+	//    E prende entre 0 (altura original) e MaxSinkDepth (o fundo) com Clamp.
+	// ---------------------------------------------------------------
+	CurrentSinkDepth = FMath::Clamp(CurrentSinkDepth + CurrentSinkSpeed * DeltaSeconds, 0.0f, MaxSinkDepth);
+
+	// Se já voltou para a altura original subindo, zera a velocidade para não "empurrar" o teto.
+	if (CurrentSinkDepth <= 0.0f && CurrentSinkSpeed < 0.0f)
+	{
+		CurrentSinkSpeed = 0.0f;
+	}
+
+	// "Set Relative Location" no PlatformRoot: desce o chão, as paredes e a caixa azul juntos.
+	// O Root (o Actor) continua parado, então a arena sempre sabe onde era a altura original.
+	PlatformRoot->SetRelativeLocation(FVector(0.0f, 0.0f, -CurrentSinkDepth));
+
+	// As bolas paradas em cima do chão podem estar "dormindo" (o Unreal desliga a física
+	// de quem está parado para economizar). Se o chão se mexeu, acordamos elas para
+	// que caiam junto e não fiquem flutuando no ar. Nó "Wake All Rigid Bodies".
+	if (!FMath::IsNearlyZero(CurrentSinkSpeed))
+	{
+		for (ACannonBall* Ball : BallsOnArena)
+		{
+			if (IsValid(Ball) && Ball->GetBallMesh() != nullptr)
+			{
+				Ball->GetBallMesh()->WakeAllRigidBodies();
+			}
+		}
+	}
+
+	// ---------------------------------------------------------------
+	// 5) CHEGOU NO FUNDO? GAME OVER. (outro "Branch")
+	// ---------------------------------------------------------------
+	if (CurrentSinkDepth >= MaxSinkDepth)
+	{
+		HandleArenaSunk();
+	}
+
+	if (bShowSinkDebug)
+	{
+		ShowSinkDebug(WeightKg);
+	}
+}
+
+void AArena::HandleArenaSunk()
+{
+	// "DoOnce": a variável bArenaSunk garante que isto só acontece uma vez.
+	if (bArenaSunk)
+	{
+		return;
+	}
+	bArenaSunk = true;
+	CurrentSinkSpeed = 0.0f;
+
+	UE_LOG(LogTemp, Error, TEXT("Arena: GAME OVER! A arena afundou %.0f cm. Bolas jogadas para fora: %d"),
+		CurrentSinkDepth, BallsKnockedOut);
+
+	if (GEngine != nullptr)
+	{
+		// Tempo 10 s e texto maior (escala 2) para chamar atenção.
+		GEngine->AddOnScreenDebugMessage(-1, 10.0f, FColor::Red,
+			FString::Printf(TEXT("GAME OVER! A arena afundou. Bolas pra fora: %d"), BallsKnockedOut),
+			true, FVector2D(2.0f, 2.0f));
+	}
+
+	// Avisa quem estiver ouvindo (no futuro: tela de Game Over, reiniciar a fase...).
+	OnArenaSunk.Broadcast(this);
+}
+
+void AArena::ShowSinkDebug(float WeightKg) const
+{
+	if (GEngine == nullptr)
+	{
+		return;
+	}
+
+	// Usando sempre a MESMA "chave" (Key) a mensagem é substituída a cada frame,
+	// em vez de empilhar milhares de linhas na tela. Cada arena usa o próprio ID.
+	const uint64 Key = 1000 + GetUniqueID();
+
+	// Cor: verde = abaixo do limite, laranja = afundando, azul = subindo.
+	FColor Color = FColor::Green;
+	if (WeightKg > WeightLimitKg)
+	{
+		Color = FColor::Orange;
+	}
+	else if (CurrentSinkSpeed < -0.5f)
+	{
+		Color = FColor::Cyan;
+	}
+
+	GEngine->AddOnScreenDebugMessage(Key, 0.0f, Color,
+		FString::Printf(TEXT("Peso: %.0f / %.0f kg  |  Profundidade: %.0f / %.0f cm  |  Velocidade: %.1f cm/s"),
+			WeightKg, WeightLimitKg, CurrentSinkDepth, MaxSinkDepth, CurrentSinkSpeed));
 }
