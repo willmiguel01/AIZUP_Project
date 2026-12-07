@@ -2,6 +2,8 @@
 
 #include "CannonBallSpawner.h"
 #include "CannonBall.h"
+#include "Arena.h"
+#include "EngineUtils.h"
 #include "Components/SceneComponent.h"
 #include "Components/BillboardComponent.h"
 #include "Engine/World.h"
@@ -32,6 +34,18 @@ void ACannonBallSpawner::BeginPlay()
 {
 	Super::BeginPlay();
 
+	// Se ninguém escolheu a arena no Details, procuramos uma no mapa.
+	// TActorIterator passa por todos os Actors de um tipo no mundo
+	// (é o nó "Get All Actors Of Class" pegando o primeiro resultado).
+	if (TargetArena == nullptr && bFindArenaAutomatically)
+	{
+		for (TActorIterator<AArena> It(GetWorld()); It; ++It)
+		{
+			TargetArena = *It;
+			break; // achou a primeira, para de procurar
+		}
+	}
+
 	// Um laço "for": repete o bloco BallsToSpawn vezes (é o nó "For Loop" do Blueprint).
 	for (int32 Index = 0; Index < BallsToSpawn; ++Index)
 	{
@@ -47,10 +61,20 @@ ACannonBall* ACannonBallSpawner::SpawnBall()
 		return nullptr;
 	}
 
-	// 1) Sorteia um ponto dentro de um círculo ao redor do spawner.
-	//    RandPointInCircle devolve um ponto 2D (X, Y) dentro do raio.
-	const FVector2D Offset2D = FMath::RandPointInCircle(SpawnRadius);
-	const FVector SpawnLocation = GetActorLocation() + FVector(Offset2D.X, Offset2D.Y, 0.0f);
+	// 1) Escolhe onde a bola nasce.
+	FVector SpawnLocation;
+	if (TargetArena != nullptr)
+	{
+		// Com arena: um ponto aleatório em cima do chão dela, um pouco acima.
+		SpawnLocation = TargetArena->GetRandomPointOnFloor(ArenaEdgeMargin) + FVector(0.0f, 0.0f, SpawnHeightAboveArena);
+	}
+	else
+	{
+		// Sem arena: sorteia um ponto dentro de um círculo ao redor do spawner.
+		// RandPointInCircle devolve um ponto 2D (X, Y) dentro do raio.
+		const FVector2D Offset2D = FMath::RandPointInCircle(SpawnRadius);
+		SpawnLocation = GetActorLocation() + FVector(Offset2D.X, Offset2D.Y, 0.0f);
+	}
 
 	// 2) Sorteia a massa entre o mínimo e o máximo.
 	const float Mass = FMath::FRandRange(MinMassKg, FMath::Max(MinMassKg, MaxMassKg));

@@ -46,6 +46,10 @@ ACannonBall::ACannonBall()
 	// Gera eventos de "Hit" quando a física bate em algo (útil depois: som, dano...).
 	BallMesh->SetNotifyRigidBodyCollision(true);
 
+	// Gera eventos de "Overlap" (encostar em áreas invisíveis). A arena usa isso
+	// para saber quais bolas estão em cima dela e quando uma cai para fora.
+	BallMesh->SetGenerateOverlapEvents(true);
+
 	// Impede o personagem de "subir" na bola como se fosse um degrau.
 	// Sem isso, ao andar contra uma bola pequena, o robô poderia pisar em cima dela.
 	BallMesh->CanCharacterStepUpOn = ECB_No;
